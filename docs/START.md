@@ -84,9 +84,8 @@
 npx web-push generate-vapid-keys
 ```
 
-הוסיפו ל-Vercel ארבעה משתנים — `NEXT_PUBLIC_VAPID_PUBLIC_KEY`,
-`VAPID_PRIVATE_KEY`, `SUPABASE_SERVICE_ROLE_KEY` ו-`CRON_SECRET`
-(האחרון: `openssl rand -hex 32`) — עשו Redeploy, ואז הריצו את
+הוסיפו ל-Vercel שלושה משתנים — `NEXT_PUBLIC_VAPID_PUBLIC_KEY`,
+`VAPID_PRIVATE_KEY` ו-`SUPABASE_SERVICE_ROLE_KEY` — עשו Redeploy, ואז הריצו את
 [`cron.sql`](./cron.sql) ב-SQL Editor.
 
 הפירוט המלא, כולל מה נשבר בלי כל אחד, נמצא ב-

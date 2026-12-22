@@ -39,14 +39,13 @@ export default async function SettingsPage({
   // values look like the right kind of gibberish either way.
   const keyVerdict = vapidKeyVerdict();
 
-  // Which of the three the server can actually see, by name only — never
+  // Which of the two the server can actually see, by name only — never
   // a value. Without this the screen says the same thing whether nothing
   // was added, one name was mistyped, or everything was added and the
   // deploy never happened, and those need different answers.
   const seen = {
     publicKey: Boolean(vapidPublicKey),
     privateKey: Boolean((process.env.VAPID_PRIVATE_KEY ?? "").trim()),
-    cronSecret: Boolean((process.env.CRON_SECRET ?? "").trim()),
   };
 
   const supabase = await createClient();
@@ -82,9 +81,7 @@ export default async function SettingsPage({
           hiding the generator behind "is the public key set" meant the
           screen asked for a new pair while withholding the only way to
           make one. A dead end is worse than no advice. */}
-      {keyVerdict === "ok" && seen.cronSecret ? null : (
-        <VapidSetup seen={seen} verdict={keyVerdict} />
-      )}
+      {keyVerdict === "ok" ? null : <VapidSetup seen={seen} verdict={keyVerdict} />}
 
       {/* Only worth offering once a push could actually be signed. Before
           that the answer is always the same and says nothing useful. */}

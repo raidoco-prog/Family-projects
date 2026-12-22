@@ -53,7 +53,6 @@ cp .env.example .env.local
 | `SUPABASE_SERVICE_ROLE_KEY` | **לא — שרת בלבד.** הקרון משתמש בו |
 | `NEXT_PUBLIC_VAPID_PUBLIC_KEY` | כן |
 | `VAPID_PRIVATE_KEY` | **לא — שרת בלבד** |
-| `CRON_SECRET` | **לא — שרת בלבד** |
 
 מפתחות ה-VAPID נוצרים פעם אחת:
 

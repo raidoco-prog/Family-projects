@@ -1,52 +1,54 @@
--- ⬇️⬇️⬇️  שתי השורות הבאות הן היחידות שצריך לשנות.  ⬇️⬇️⬇️
---        מחליפים רק את מה שבין הגרשיים, ומריצים הכל.
+-- ⬇️  בהתקנה ראשונה מחליפים רק את הכתובת שבין הגרשיים.
+--     בהרצה חוזרת אין צורך לשנות כלום: הכתובת שכבר רשומה נשמרת.
 
-select set_config('fp.app_url', 'https://your-app.vercel.app',          false),
-       set_config('fp.secret',  'paste-the-same-value-as-CRON_SECRET',  false);
+select set_config('fp.app_url', 'https://your-app.vercel.app', false);
 
--- ⬆️⬆️⬆️  מכאן ומטה אין מה לגעת.  ⬆️⬆️⬆️
+-- ⬆️  מכאן ומטה אין מה לגעת.
 -- ============================================================
 --  תזמון ההתראות
 --
 --  להרצה ב-SQL Editor של Supabase *אחרי* ש-web/ עלה לאוויר.
+--  בטוח להריץ שוב.
 --
 --  למה כאן ולא ב-Vercel: התוכנית החינמית של Vercel מגבילה קרון
 --  להרצה אחת ביום, וזה חסר תועלת לתזכורת "שעה לפני".
 --  pg_cron רץ כל רבע שעה בחינם.
 --
---  הקובץ עוצר מיד אם השורות לא הוחלפו, ובסוף שולח קריאת בדיקה
---  אחת ומדפיס מה האפליקציה ענתה. שתי התוספות האלה נכתבו אחרי
---  שהקובץ הורץ כמות שהוא: המשימה נרשמה בהצלחה, פנתה לכתובת
---  הדוגמה, ושאילתת האישור בסוף דיווחה «נרשמה» — כי זו האמת. היא
---  פשוט לא השאלה. שבוע עבר בלי תזכורות ובלי שום דבר שאפשר
---  להצביע עליו.
---
---  שתי הערכים יושבים בראש הקובץ, ולא בתוך הבלוק שמשתמש בהם,
---  מסיבה אחת: לחפש שורה מסוימת באמצע מאה שורות של SQL זה בדיוק
---  המקום שבו אדם מחליף את הדבר הלא נכון, או מוחק גרש.
+--  הסוד שמזהה את הקרון בפני האפליקציה נוצר כאן ונבדק מול המסד.
+--  קודם הוא הועתק ידנית גם ל-Vercel, וכל הבדל בין שני העותקים היה
+--  401 שאי אפשר לראות את סיבתו.
 -- ============================================================
 
 create extension if not exists pg_cron;
 create extension if not exists pg_net;
 
+-- רק טביעת אצבע של הסוד. בלי אף מדיניות RLS, ולכן רק השרת קורא אותה.
+create table if not exists cron_auth (
+  id           boolean primary key default true check (id),
+  secret_hash  text not null
+);
+alter table cron_auth enable row level security;
+revoke all on cron_auth from anon, authenticated;
+grant select on cron_auth to service_role;
+notify pgrst, 'reload schema';
+
 do $$
 declare
   app_url     text := btrim(current_setting('fp.app_url', true), E' \t\r\n');
-  cron_secret text := btrim(current_setting('fp.secret',  true), E' \t\r\n');
+  -- 244 סיביות אקראיות.
+  cron_secret text := replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', '');
 begin
-  -- ------------------------------------------------------------
-  --  לעצור לפני שנרשמת משימה שתפנה לשומקום, כל רבע שעה, לנצח.
-  -- ------------------------------------------------------------
   if app_url like '%your-app.vercel.app%' then
-    raise exception E'\n\n  לא הוחלפה הכתובת.\n'
-      '  שנו את app_url לכתובת האמיתית של האפליקציה ב-Vercel,\n'
-      '  למשל https://family-projects.vercel.app — ואז הריצו שוב.\n';
+    select substring(command from $r$'(https?://[^']+)/api/cron/notify'$r$)
+      into app_url
+      from cron.job where jobname = 'family-notify';
   end if;
 
-  if cron_secret like 'paste-the-same-value%' or length(cron_secret) < 16 then
-    raise exception E'\n\n  לא הוחלף הסוד.\n'
-      '  שנו את cron_secret לאותו ערך שנמצא ב-CRON_SECRET במשתני\n'
-      '  הסביבה של Vercel — ואז הריצו שוב.\n';
+  -- לעצור לפני שנרשמת משימה שתפנה לשומקום, כל רבע שעה, לנצח.
+  if app_url is null or app_url like '%your-app.vercel.app%' then
+    raise exception E'\n\n  לא הוחלפה הכתובת.\n'
+      '  בשורה הראשונה, החליפו את https://your-app.vercel.app\n'
+      '  בכתובת הקבועה מ-Vercel ‹ Settings ‹ Domains — ואז הריצו שוב.\n';
   end if;
 
   if app_url not like 'https://%' then
@@ -74,6 +76,10 @@ begin
   perform cron.unschedule('family-notify')
     where exists (select 1 from cron.job where jobname = 'family-notify');
 
+  insert into cron_auth (id, secret_hash)
+  values (true, encode(sha256(convert_to(cron_secret, 'UTF8')), 'hex'))
+  on conflict (id) do update set secret_hash = excluded.secret_hash;
+
   -- 55 שניות ולא 5, ברירת המחדל של pg_net: הרצה שכוללת סנכרון יומן
   -- יכולה לקחת יותר, ואז היא נרשמת ככישלון אף שהצליחה.
   perform cron.schedule(
@@ -92,24 +98,28 @@ begin
       'Bearer ' || cron_secret
     )
   );
-
-  -- ------------------------------------------------------------
-  --  קריאת בדיקה אחת, עכשיו, במקום להמתין לרבע השעה הבא.
-  --  המזהה נשמר כדי שהתשובה שתוצג תהיה של הקריאה הזו ולא של אחרת.
-  -- ------------------------------------------------------------
-  perform set_config('fp.request_id', net.http_post(
-    url     := app_url || '/api/cron/notify',
-    headers := jsonb_build_object(
-                 'Content-Type',  'application/json',
-                 'Authorization', 'Bearer ' || cron_secret),
-    body    := '{}'::jsonb,
-    timeout_milliseconds := 55000
-  )::text, false);
 end
 $$;
 
--- pg_net שולח רק אחרי commit, והעורך מריץ את כל הקובץ כטרנזקציה אחת.
--- בלי השורה הזו הקריאה יוצאת רק בסוף, והבדיקה שלמטה תמיד ריקה.
+-- העורך מריץ את כל הקובץ כטרנזקציה אחת. ה-commit הראשון חושף לאפליקציה
+-- את הסוד החדש, וההמתנה נותנת ל-API של Supabase להכיר את הטבלה.
+commit;
+select pg_sleep(3);
+
+-- קריאת בדיקה אחת, זהה לזו שהמשימה תשלח. המזהה נשמר כדי שהתשובה
+-- שתוצג תהיה שלה ולא של קריאה אחרת.
+do $$
+declare
+  v_command text;
+  v_id      bigint;
+begin
+  select command into v_command from cron.job where jobname = 'family-notify';
+  execute v_command into v_id;
+  perform set_config('fp.request_id', v_id::text, false);
+end
+$$;
+
+-- pg_net שולח רק אחרי commit.
 commit;
 
 -- ממתינים לתשובה, עד 30 שניות.
@@ -136,7 +146,7 @@ select
     when r.id is null then 'עוד אין תשובה. חכו דקה והריצו את check-notifications.sql'
     when r.status_code = 200 then 'תקין — תזכורות יישלחו מעכשיו, בדיקה כל רבע שעה'
     when r.status_code = 401 and r.content like '%"unauthorized"%'
-      then 'ה-CRON_SECRET כאן שונה מזה שב-Vercel, או שלא נעשה Redeploy אחרי השינוי'
+      then 'האפליקציה מחוברת למסד אחר, או שהפריסה ישנה'
     when r.status_code = 401 then 'Vercel חסם את הכתובת. קחו את הדומיין הקבוע מ-Settings ‹ Domains'
     when r.status_code = 404 then 'הכתובת שגויה, או שהפריסה ישנה'
     when r.status_code = 500 then 'האפליקציה נכשלה — הסיבה בעמודה «מה חזר»'

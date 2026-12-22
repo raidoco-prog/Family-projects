@@ -30,7 +30,6 @@ const b64url = (bytes: ArrayBuffer) =>
 interface Pair {
   publicKey: string;
   privateKey: string;
-  cronSecret: string;
 }
 
 function Field({ name, value }: { name: string; value: string }) {
@@ -76,7 +75,6 @@ export type KeyVerdict = "ok" | "missing" | "malformed" | "not-a-pair";
 export interface EnvSeen {
   publicKey: boolean;
   privateKey: boolean;
-  cronSecret: boolean;
 }
 
 /**
@@ -93,7 +91,6 @@ function Diagnosis({ seen, verdict }: { seen: EnvSeen; verdict: KeyVerdict }) {
   const rows: [string, boolean][] = [
     ["NEXT_PUBLIC_VAPID_PUBLIC_KEY", seen.publicKey],
     ["VAPID_PRIVATE_KEY", seen.privateKey],
-    ["CRON_SECRET", seen.cronSecret],
   ];
   const none = rows.every(([, ok]) => !ok);
   const some = rows.some(([, ok]) => ok);
@@ -155,20 +152,6 @@ export default function VapidSetup({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  // Two independent gaps, and only one of them is usually open.
-  //
-  // The card used to appear only when the push keys were wrong, which
-  // meant that a CRON_SECRET missing beside a perfectly good key pair had
-  // nowhere to be generated — the same dead end the push keys already had
-  // once, in a different variable.
-  //
-  // When the pair is fine it is not offered for replacement. Replacing it
-  // invalidates every device's registration, and nothing on this screen
-  // would connect "I fixed the schedule" to "everyone stopped getting
-  // reminders".
-  const vapidNeeded = verdict !== "ok";
-  const cronNeeded = !seen.cronSecret;
-
   async function generate() {
     setBusy(true);
     setError(null);
@@ -192,15 +175,7 @@ export default function VapidSetup({
       const jwk = await crypto.subtle.exportKey("jwk", kp.privateKey);
       if (!jwk.d) throw new Error("the private half came back empty");
 
-      // The cron's shared secret, while we are here — it is the other
-      // value that needs generating and it is just random bytes.
-      const bytes = new Uint8Array(32);
-      crypto.getRandomValues(bytes);
-      const cronSecret = Array.from(bytes)
-        .map((b) => b.toString(16).padStart(2, "0"))
-        .join("");
-
-      setPair({ publicKey: b64url(raw), privateKey: jwk.d, cronSecret });
+      setPair({ publicKey: b64url(raw), privateKey: jwk.d });
     } catch (err) {
       setError(err instanceof Error ? err.message : "היצירה נכשלה.");
     } finally {
@@ -212,18 +187,12 @@ export default function VapidSetup({
     <section className="flex flex-col gap-3 rounded-2xl border border-rule bg-surface p-4">
       <header className="flex flex-col gap-1">
         <h2 className="text-sm font-bold">
-          {!vapidNeeded
-            ? "חסר הסוד של המשימה המתוזמנת"
-            : verdict === "missing"
-              ? "יצירת מפתחות ההתראות"
-              : "המפתחות צריכים החלפה"}
+          {verdict === "missing" ? "יצירת מפתחות ההתראות" : "המפתחות צריכים החלפה"}
         </h2>
         <p className="text-xs leading-relaxed text-ink-soft">
-          {!vapidNeeded
-            ? "מפתחות ההתראות תקינים. מה שחסר הוא CRON_SECRET — הערך המשותף שמאפשר למשימה המתוזמנת לקרוא לאפליקציה. אפשר ליצור אותו כאן."
-            : verdict === "missing"
-              ? "התראות דורשות זוג מפתחות. אפשר ליצור אותו כאן, בטלפון — הוא נוצר במכשיר שלך ולא נשלח לשום מקום."
-              : "המפתחות שמוגדרים כרגע אינם יכולים לחתום על התראה. צרו זוג חדש כאן — הוא נוצר במכשיר שלך ולא נשלח לשום מקום."}
+          {verdict === "missing"
+            ? "התראות דורשות זוג מפתחות. אפשר ליצור אותו כאן, בטלפון — הוא נוצר במכשיר שלך ולא נשלח לשום מקום."
+            : "המפתחות שמוגדרים כרגע אינם יכולים לחתום על התראה. צרו זוג חדש כאן — הוא נוצר במכשיר שלך ולא נשלח לשום מקום."}
         </p>
       </header>
 
@@ -232,53 +201,23 @@ export default function VapidSetup({
       {pair ? (
         <>
           <div className="flex flex-col gap-3">
-            {vapidNeeded ? (
-              <>
-                <Field name="NEXT_PUBLIC_VAPID_PUBLIC_KEY" value={pair.publicKey} />
-                <Field name="VAPID_PRIVATE_KEY" value={pair.privateKey} />
-              </>
-            ) : null}
-            {/* Only when there is not one already. A CRON_SECRET that works
-                is shared with a schedule inside the database, and replacing
-                it here means the cron starts being turned away at the door
-                — a second fault, introduced while fixing the first, and
-                nothing on this screen would connect the two. */}
-            {cronNeeded ? <Field name="CRON_SECRET" value={pair.cronSecret} /> : null}
+            <Field name="NEXT_PUBLIC_VAPID_PUBLIC_KEY" value={pair.publicKey} />
+            <Field name="VAPID_PRIVATE_KEY" value={pair.privateKey} />
           </div>
 
           <ol className="flex list-inside list-decimal flex-col gap-1.5 text-xs leading-relaxed text-ink-soft">
-            <li>
-              {!vapidNeeded
-                ? "הוסיפו את CRON_SECRET למשתני הסביבה ב-Vercel."
-                : cronNeeded
-                  ? "הוסיפו את שלושתם למשתני הסביבה ב-Vercel."
-                  : "החליפו את שני הערכים האלה במשתני הסביבה ב-Vercel."}
-            </li>
+            <li>שמרו את שני הערכים האלה במשתני הסביבה ב-Vercel.</li>
             <li>
               <b>Redeploy</b> — בלעדיו הם לא קיימים מבחינת האפליקציה.
             </li>
-            {cronNeeded ? (
-              <li>
-                הריצו את <code dir="ltr">cron.sql</code> ב-Supabase עם אותו{" "}
-                <code dir="ltr">CRON_SECRET</code>.
-              </li>
-            ) : null}
             <li>
-              {!vapidNeeded
-                ? "חזרו לכאן — הכרטיס «מצב המשימה המתוזמנת» יראה שהיא רצה."
-                : cronNeeded
-                  ? "חזרו לכאן ולחצו «הפעלת התראות במכשיר הזה»."
-                  : "פתחו את האפליקציה בטלפון — המכשיר יירשם מחדש מעצמו."}
+              חזרו לכאן. מכשיר שכבר אישר התראות יירשם מחדש מעצמו; באחרים לחצו
+              «הפעלת התראות במכשיר הזה».
             </li>
           </ol>
 
           <p className="rounded-xl bg-danger-pastel p-2.5 text-[0.7rem] leading-relaxed text-danger-ink">
-            {!vapidNeeded
-              ? "זהו סוד"
-              : cronNeeded
-                ? "שני האחרונים הם סודות"
-                : "המפתח הפרטי הוא סוד"}
-            .
+            המפתח הפרטי הוא סוד.
             העתיקו ישירות לשדה ב-Vercel — לא דרך צ׳אט, מסמך או מייל. אם הדף
             נסגר לפני שהעתקתם, פשוט צרו זוג חדש; אף אחד לא משתמש בהם עדיין.
           </p>
