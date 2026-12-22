@@ -31,8 +31,8 @@ create extension if not exists pg_net;
 
 do $$
 declare
-  app_url     text := current_setting('fp.app_url', true);
-  cron_secret text := current_setting('fp.secret',  true);
+  app_url     text := btrim(current_setting('fp.app_url', true), E' \t\r\n');
+  cron_secret text := btrim(current_setting('fp.secret',  true), E' \t\r\n');
 begin
   -- ------------------------------------------------------------
   --  לעצור לפני שנרשמת משימה שתפנה לשומקום, כל רבע שעה, לנצח.

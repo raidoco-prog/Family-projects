@@ -6,6 +6,7 @@ import {
   queueDigest,
   queueEventNotifications,
   queueTaskNotifications,
+  readKeyEnv,
   sendPending,
   syncHolidays,
   type CronReport,
@@ -51,7 +52,9 @@ async function heartbeat(
  * doing the same.
  */
 export async function POST(request: NextRequest) {
-  const secret = process.env.CRON_SECRET;
+  // Cleaned like the push keys: a newline picked up while pasting into the
+  // dashboard is invisible there, and turned every call away with a 401.
+  const secret = readKeyEnv("CRON_SECRET");
   if (!secret) {
     return NextResponse.json({ error: "CRON_SECRET is not set" }, { status: 500 });
   }
