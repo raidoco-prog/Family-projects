@@ -32,7 +32,7 @@ export function describeRun(run: CronRun | null, now: Date) {
   if (!run) {
     return {
       healthy: false,
-      title: "המשימה המתוזמנת מעולם לא רצה",
+      title: "המשימה המתוזמנת עוד לא הגיעה לאפליקציה",
       detail:
         "תזכורות נשלחות ממנה, ולא מהאפליקציה עצמה — לכן התראת בדיקה יכולה לעבוד בזמן ששום תזכורת לא מגיעה. הריצו את cron.sql ב-Supabase.",
     };
@@ -49,6 +49,14 @@ export function describeRun(run: CronRun | null, now: Date) {
           : `המשימה לא רצה כבר ${Math.floor(minutes / 60)} שעות`,
       detail:
         "היא אמורה לרוץ כל רבע שעה. הריצו שוב את cron.sql — הוא בודק את החיבור ואומר מה נכשל.",
+    };
+  }
+
+  if (run.note) {
+    return {
+      healthy: false,
+      title: "המשימה רצה, אבל נכשלה",
+      detail: "התזמון עצמו תקין, ואין צורך להריץ שוב את cron.sql. הסיבה:",
     };
   }
 

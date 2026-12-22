@@ -74,6 +74,8 @@ begin
   perform cron.unschedule('family-notify')
     where exists (select 1 from cron.job where jobname = 'family-notify');
 
+  -- 55 שניות ולא 5, ברירת המחדל של pg_net: הרצה שכוללת סנכרון יומן
+  -- יכולה לקחת יותר, ואז היא נרשמת ככישלון אף שהצליחה.
   perform cron.schedule(
     'family-notify',
     '*/15 * * * *',
@@ -83,7 +85,8 @@ begin
            headers := jsonb_build_object(
                         'Content-Type',  'application/json',
                         'Authorization', %L),
-           body    := '{}'::jsonb
+           body    := '{}'::jsonb,
+           timeout_milliseconds := 55000
          )$q$,
       app_url || '/api/cron/notify',
       'Bearer ' || cron_secret
@@ -92,51 +95,54 @@ begin
 
   -- ------------------------------------------------------------
   --  קריאת בדיקה אחת, עכשיו, במקום להמתין לרבע השעה הבא.
-  --  התשובה נקראת בשאילתה שאחרי הבלוק.
+  --  המזהה נשמר כדי שהתשובה שתוצג תהיה של הקריאה הזו ולא של אחרת.
   -- ------------------------------------------------------------
-  perform net.http_post(
+  perform set_config('fp.request_id', net.http_post(
     url     := app_url || '/api/cron/notify',
     headers := jsonb_build_object(
                  'Content-Type',  'application/json',
                  'Authorization', 'Bearer ' || cron_secret),
-    body    := '{}'::jsonb
-  );
+    body    := '{}'::jsonb,
+    timeout_milliseconds := 55000
+  )::text, false);
 end
 $$;
 
--- pg_net שולח ברקע. שנייה-שתיים ואז יש תשובה.
-select pg_sleep(4);
+-- pg_net שולח רק אחרי commit, והעורך מריץ את כל הקובץ כטרנזקציה אחת.
+-- בלי השורה הזו הקריאה יוצאת רק בסוף, והבדיקה שלמטה תמיד ריקה.
+commit;
+
+-- ממתינים לתשובה, עד 30 שניות.
+do $$
+begin
+  for i in 1..60 loop
+    exit when exists (select 1 from net._http_response
+                       where id = current_setting('fp.request_id')::bigint);
+    perform pg_sleep(0.5);
+  end loop;
+end
+$$;
 
 -- ------------------------------------------------------------
---  מה האפליקציה ענתה על קריאת הבדיקה
+--  מה האפליקציה ענתה
 --
---  200 עם ok:true  — השרשרת פועלת.
---  401             — ה-CRON_SECRET כאן שונה מזה שב-Vercel.
---  404             — הכתובת שגויה, או שהפריסה לא כוללת את הנתיב.
---  500             — חסר משתנה סביבה; הגוף אומר איזה.
---  אין שורה כלל    — pg_net לא הצליח לצאת החוצה.
+--  זו חייבת להיות השאילתה האחרונה בקובץ: העורך של Supabase מציג
+--  רק את התוצאה של הפקודה האחרונה.
 -- ------------------------------------------------------------
 select
-  coalesce(status_code::text, 'אין תשובה')      as "קוד",
-  left(coalesce(content, error_msg, ''), 300)   as "מה חזר",
+  coalesce(r.status_code::text, 'אין תשובה')        as "קוד",
+  left(coalesce(r.content, r.error_msg, ''), 300)   as "מה חזר",
   case
-    when status_code = 200 then 'תקין — הקרון יפעל מעכשיו כל רבע שעה'
-    when status_code = 401 then 'ה-CRON_SECRET כאן שונה מזה שב-Vercel'
-    when status_code = 404 then 'הכתובת שגויה, או שהפריסה ישנה'
-    when status_code = 500 then 'חסר משתנה סביבה בשרת — ראו «מה חזר»'
-    when status_code is null then 'הקריאה לא יצאה. בדקו את הכתובת'
-    else 'ראו את הקוד ואת הגוף'
-  end                                            as "מסקנה"
-from net._http_response
-order by created desc
-limit 1;
-
--- בדיקה שהמשימה נרשמה
-select jobname as "משימה", schedule as "תזמון", active as "פעילה"
-  from cron.job where jobname = 'family-notify';
-
--- לצפייה בהרצות האחרונות, אחרי שהקרון התחיל לרוץ:
---   select status, return_message, start_time
---     from cron.job_run_details
---    where jobid = (select jobid from cron.job where jobname = 'family-notify')
---    order by start_time desc limit 10;
+    when r.id is null then 'עוד אין תשובה. חכו דקה והריצו את check-notifications.sql'
+    when r.status_code = 200 then 'תקין — תזכורות יישלחו מעכשיו, בדיקה כל רבע שעה'
+    when r.status_code = 401 and r.content like '%"unauthorized"%'
+      then 'ה-CRON_SECRET כאן שונה מזה שב-Vercel, או שלא נעשה Redeploy אחרי השינוי'
+    when r.status_code = 401 then 'Vercel חסם את הכתובת. קחו את הדומיין הקבוע מ-Settings ‹ Domains'
+    when r.status_code = 404 then 'הכתובת שגויה, או שהפריסה ישנה'
+    when r.status_code = 500 then 'האפליקציה נכשלה — הסיבה בעמודה «מה חזר»'
+    when r.status_code is null then 'האפליקציה לא ענתה — הסיבה בעמודה «מה חזר»'
+    else 'תשובה לא צפויה — ראו «מה חזר»'
+  end                                               as "מסקנה"
+from (select 1) one
+left join net._http_response r
+  on r.id = current_setting('fp.request_id')::bigint;
