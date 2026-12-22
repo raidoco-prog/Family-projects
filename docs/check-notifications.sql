@@ -20,6 +20,7 @@ language plpgsql
 as $$
 declare
   v_found  text;
+  v_last   text;
   v_count  bigint;
   v_sent   bigint;
   v_due    bigint;
@@ -95,12 +96,18 @@ begin
                 from net._http_response order by created desc limit 5) r
     $q$ into v_found;
     ממצא := coalesce(v_found, '— הקריאה עוד לא יצאה');
+    -- לפי התשובה האחרונה בלבד: הצלחה ישנה לא אומרת כלום על המצב עכשיו.
+    v_last := split_part(v_found, chr(10), 1);
     מסקנה :=
       case
         when v_found is null            then 'ממתינים להרצה הראשונה'
-        when v_found like '%status=200%' then 'הקריאה הצליחה. בדקו sent בגוף התשובה'
-        when v_found like '%status=401%' then 'ה-CRON_SECRET במסד שונה מזה שב-Vercel'
-        when v_found like '%status=500%' then 'חסר משתנה סביבה בשרת — ראו את גוף התשובה'
+        when v_last like '%status=200%' then 'הקריאה הצליחה. בדקו sent בגוף התשובה'
+        when v_last like '%status=401%"unauthorized"%'
+          then 'ה-CRON_SECRET במסד שונה מזה שב-Vercel'
+        when v_last like '%status=401%' then 'Vercel חסם את הכתובת — צריך את הדומיין הקבוע'
+        when v_last like '%status=404%' then 'הכתובת ב-cron.sql שגויה'
+        when v_last like '%status=500%' then 'האפליקציה נכשלה — ראו את גוף התשובה'
+        when v_last ilike '%timeout%'   then 'האפליקציה ענתה לאט מדי. הריצו שוב את cron.sql'
         else 'ראו את הקוד והגוף' end;
   end if;
   return next;

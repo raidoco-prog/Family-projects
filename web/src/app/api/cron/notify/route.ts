@@ -15,6 +15,34 @@ import { syncCalendars, type CalendarReport } from "@/lib/gcal";
 export const dynamic = "force-dynamic";
 
 /**
+ * Records that the schedule reached the app, and how the run went.
+ *
+ * Written on failure too: a run that crashed used to leave no trace, so the
+ * settings screen said the job had never run and sent people to fix a
+ * schedule that was working.
+ */
+async function heartbeat(
+  db: ReturnType<typeof createAdminClient>,
+  now: Date,
+  report: CronReport,
+  note: string | null,
+) {
+  const { error } = await db.from("cron_runs").upsert(
+    {
+      id: true,
+      ran_at: now.toISOString(),
+      queued: report.queued,
+      sent: report.sent,
+      failed: report.failed,
+      note,
+    },
+    { onConflict: "id" },
+  );
+  // Bookkeeping only. The reminders already went out by this point.
+  if (error) console.warn("cron heartbeat:", error.message);
+}
+
+/**
  * Driven by pg_cron every 15 minutes.
  *
  * Vercel's free tier caps cron at once a day, which is useless for a "one
@@ -85,37 +113,12 @@ export async function POST(request: NextRequest) {
     // go out on the first run after the keys are set.
     if (pushReady) await sendPending(db, now, timeZone, report);
   } catch (err) {
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : "cron failed", report, calendar },
-      { status: 500 },
-    );
+    const error = err instanceof Error ? err.message : "cron failed";
+    await heartbeat(db, now, report, error);
+    return NextResponse.json({ error, report, calendar }, { status: 500 });
   }
 
-  // The heartbeat, last, so it records a run that got all the way here.
-  //
-  // Without it the only evidence this route ever ran lives in pg_net's
-  // response log, which nobody looks at and which a person cannot reach
-  // from a phone. A test push proves the server can reach the device; it
-  // proves nothing about the schedule, and those two failures are
-  // identical from the outside — no notification arrives. This is what
-  // lets the app say which one it is.
-  await db
-    .from("cron_runs")
-    .upsert(
-      {
-        id: true,
-        ran_at: now.toISOString(),
-        queued: report.queued,
-        sent: report.sent,
-        failed: report.failed,
-        note: pushReady ? null : "VAPID keys are not set",
-      },
-      { onConflict: "id" },
-    )
-    // A missing table must not fail the run — the reminders already went
-    // out by this point, and losing them to a bookkeeping row would be a
-    // worse trade than having no heartbeat.
-    .then(({ error }) => error && console.warn("cron heartbeat:", error.message));
+  await heartbeat(db, now, report, pushReady ? null : "VAPID keys are not set");
 
   return NextResponse.json({
     ok: true,
