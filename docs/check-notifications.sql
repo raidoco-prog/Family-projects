@@ -103,7 +103,7 @@ begin
         when v_found is null            then 'ממתינים להרצה הראשונה'
         when v_last like '%status=200%' then 'הקריאה הצליחה. בדקו sent בגוף התשובה'
         when v_last like '%status=401%"unauthorized"%'
-          then 'ה-CRON_SECRET במסד שונה מזה שב-Vercel'
+          then 'האפליקציה לא מזהה את הקרון. הריצו שוב את cron.sql'
         when v_last like '%status=401%' then 'Vercel חסם את הכתובת — צריך את הדומיין הקבוע'
         when v_last like '%status=404%' then 'הכתובת ב-cron.sql שגויה'
         when v_last like '%status=500%' then 'האפליקציה נכשלה — ראו את גוף התשובה'

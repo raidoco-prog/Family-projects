@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import {
@@ -14,6 +15,27 @@ import {
 import { syncCalendars, type CalendarReport } from "@/lib/gcal";
 
 export const dynamic = "force-dynamic";
+
+/**
+ * Whether the caller holds the secret cron.sql generated.
+ *
+ * Checked against the database rather than an environment variable, so there
+ * is one copy. Two hand-pasted copies had to match exactly, and a mismatch
+ * was a 401 with nothing to show which side was wrong.
+ */
+async function isCron(db: ReturnType<typeof createAdminClient>, token: string) {
+  // Installs that already pasted a secret into Vercel keep working until
+  // cron.sql is next run.
+  if (token === readKeyEnv("CRON_SECRET")) return true;
+
+  const { data, error } = await db
+    .from("cron_auth")
+    .select("secret_hash")
+    .maybeSingle<{ secret_hash: string }>();
+  if (error) throw new Error(`cron_auth: ${error.message}`);
+  // Comparing digests, so timing says nothing useful about the secret.
+  return data?.secret_hash === createHash("sha256").update(token).digest("hex");
+}
 
 /**
  * Records that the schedule reached the app, and how the run went.
@@ -48,26 +70,30 @@ async function heartbeat(
  *
  * Vercel's free tier caps cron at once a day, which is useless for a "one
  * hour before" reminder, so the schedule lives in Postgres and calls this
- * route through pg_net. The shared secret is what stops anyone else from
+ * route through pg_net. The secret cron.sql generates is what stops anyone else from
  * doing the same.
  */
 export async function POST(request: NextRequest) {
-  // Cleaned like the push keys: a newline picked up while pasting into the
-  // dashboard is invisible there, and turned every call away with a 401.
-  const secret = readKeyEnv("CRON_SECRET");
-  if (!secret) {
-    return NextResponse.json({ error: "CRON_SECRET is not set" }, { status: 500 });
+  const token = request.headers.get("authorization")?.match(/^Bearer (\S+)$/)?.[1];
+  if (!token) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+
+  let db: ReturnType<typeof createAdminClient>;
+  try {
+    db = createAdminClient();
+    if (!(await isCron(db, token))) {
+      return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+    }
+  } catch (err) {
+    const error = err instanceof Error ? err.message : "authorization failed";
+    return NextResponse.json({ error }, { status: 500 });
   }
-  if (request.headers.get("authorization") !== `Bearer ${secret}`) {
-    return NextResponse.json({ error: "unauthorized" }, { status: 401 });
-  }
+
   // Deliberately not a guard any more. Push needs VAPID keys; the calendar
   // sync does not, and refusing the whole request meant a household that had
   // not set up notifications yet got no calendar either — with a 500 that
   // named VAPID and said nothing about the calendar.
   const pushReady = configureWebPush();
 
-  const db = createAdminClient();
   const now = new Date();
 
   const report: CronReport = {
